@@ -1,12 +1,36 @@
 # MASC-256: Memory Accumulator Stack Cipher 256-bit
 
-### Complete Technical Documentation — v1.0
+### Complete Technical Documentation — v1.4
 
-> **Classification:** Symmetric Stream Cipher · Custom Research Design
-> **State Width:** 256-bit (four 64-bit words)
-> **Intended Use:** Academic research, demonstration, security experimentation
+> **Classification:** Symmetric Stream Cipher · Custom Research Design  
+> **State Width:** 256-bit (four 64-bit words)  
+> **Intended Use:** Academic research, demonstration, security experimentation  
 > **Authors:** RlxChap2
 > **License:** MIT
+
+---
+
+## Table of Contents
+
+1. [Introduction](#1-introduction)
+2. [Notation and Conventions](#2-notation-and-conventions)
+3. [Internal State: The Accumulator (ACC)](#3-internal-state-the-accumulator-acc)
+4. [Primitive Operations](#4-primitive-operations)
+   - 4.1 [Bitwise Rotation — ROTL / ROTR](#41-bitwise-rotation--rotl--rotr)
+   - 4.2 [Stack Mixing — `stack_mix`](#42-stack-mixing--stack_mix)
+   - 4.3 [Heap Mixing — `heap_mix`](#43-heap-mixing--heap_mix)
+   - 4.4 [Accumulator Round — `accumulator_round`](#44-accumulator-round--accumulator_round)
+5. [Key Initialization — `init_acc`](#5-key-initialization--init_acc)
+6. [Encryption Process](#6-encryption-process)
+7. [Decryption Process](#7-decryption-process)
+8. [Security Analysis](#8-security-analysis)
+9. [Test Vectors](#9-test-vectors)
+10. [Architecture Diagrams](#10-architecture-diagrams)
+11. [Comparison with AES-256](#11-comparison-with-aes-256)
+12. [Known Limitations and Future Work](#12-known-limitations-and-future-work)
+13. [Compilation and Execution](#13-compilation-and-execution)
+14. [API Reference](#14-api-reference)
+15. [References](#15-references)
 
 ---
 
@@ -28,7 +52,10 @@
 
 MASC-256 belongs to the **additive stream cipher** family, where a _keystream_ is generated from a secret key and XOR'd with plaintext byte-by-byte:
 
-$$C_i = M_i \oplus K_i, \quad M_i = C_i \oplus K_i$$
+```
+Encrypt:   C[i]  =  M[i] XOR ks[i]
+Decrypt:   M[i]  =  C[i] XOR ks[i]
+```
 
 Unlike conventional stream ciphers (RC4, Salsa20, ChaCha20) that evolve state purely through arithmetic, MASC-256 deliberately involves the **OS memory allocator** and **stack frame layout** in state evolution, making the keystream partially dependent on process-level memory entropy.
 
@@ -38,51 +65,62 @@ Unlike conventional stream ciphers (RC4, Salsa20, ChaCha20) that evolve state pu
 
 ## 2. Notation and Conventions
 
-| Symbol         | Meaning                                        |
-| -------------- | ---------------------------------------------- |
-| $\oplus$       | Bitwise XOR                                    |
-| $+$            | Addition modulo $2^{64}$                       |
-| $\lll r$       | Left rotation by $r$ bits (ROTL)               |
-| $\ggg r$       | Right rotation by $r$ bits (ROTR)              |
-| $\&$           | Bitwise AND                                    |
-| $a, b, c, d$   | The four 64-bit words of accumulator state ACC |
-| $K$            | Key byte array of length $\ell_K$              |
-| $M_i$          | Plaintext byte at position $i$                 |
-| $C_i$          | Ciphertext byte at position $i$                |
-| $\text{ks}_i$  | Keystream byte at position $i$                 |
-| $\text{ACC}_t$ | Accumulator state at time-step $t$             |
+| Symbol       | Meaning                                        |
+| ------------ | ---------------------------------------------- |
+| `XOR` / `⊕`  | Bitwise XOR                                    |
+| `+`          | Addition modulo 2^64                           |
+| `ROTL(x, r)` | Left circular rotation of x by r bits          |
+| `ROTR(x, r)` | Right circular rotation of x by r bits         |
+| `&`          | Bitwise AND                                    |
+| `a, b, c, d` | The four 64-bit words of accumulator state ACC |
+| `K`          | Key byte array of length L                     |
+| `M[i]`       | Plaintext byte at position i                   |
+| `C[i]`       | Ciphertext byte at position i                  |
+| `ks[i]`      | Keystream byte at position i                   |
+| `ACC[t]`     | Accumulator state at time-step t               |
+| `mod`        | Modulo operation                               |
 
-All arithmetic on 64-bit words is implicitly $\bmod\ 2^{64}$.  
-Constants are 64-bit fractional-part-derived values (similar to SHA-2 IV strategy).
+> All word arithmetic is implicitly mod 2^64 (natural 64-bit integer overflow).  
+> Constants are derived from fractional parts of irrational numbers, matching the SHA-2 / BLAKE2 IV strategy.
 
 ---
 
 ## 3. Internal State: The Accumulator (ACC)
 
-The entire cipher state is a single 256-bit structure:
+The entire cipher state is a single 256-bit structure consisting of four 64-bit words:
 
-$$\text{ACC} = (a,\ b,\ c,\ d) \in \mathbb{F}_{2^{64}}^4$$
+```
+ACC = ( a , b , c , d )
+      |----64----|----64----|----64----|----64----|
+                        256 bits total
+```
 
 ### 3.1 Initial Constants
 
-State is seeded with irrational-constant-derived magic numbers (fractional parts of $\sqrt{2}$, $\sqrt{3}$, the golden ratio $\phi$, and $e$):
+State is seeded with magic numbers derived from fractional parts of irrational constants (same strategy as SHA-512 and BLAKE2):
 
-| Word  | Hex Value            | Source Approximation                           |
-| ----- | -------------------- | ---------------------------------------------- |
-| $a_0$ | `0x9E3779B97F4A7C15` | $\lfloor 2^{64} / \phi \rfloor$ (Golden ratio) |
-| $b_0$ | `0x6A09E667F3BCC909` | $\lfloor 2^{64} \cdot \{\sqrt{2}\} \rfloor$    |
-| $c_0$ | `0xBB67AE8584CAA73B` | $\lfloor 2^{64} \cdot \{\sqrt{3}\} \rfloor$    |
-| $d_0$ | `0x3C6EF372FE94F82B` | $\lfloor 2^{64} \cdot \{\sqrt{5}\} \rfloor$    |
+| Word | Hex Value            | Derivation                                             |
+| ---- | -------------------- | ------------------------------------------------------ |
+| `a0` | `0x9E3779B97F4A7C15` | floor( 2^64 / phi ) where phi = 1.6180… (golden ratio) |
+| `b0` | `0x6A09E667F3BCC909` | floor( 2^64 \* frac(sqrt(2)) )                         |
+| `c0` | `0xBB67AE8584CAA73B` | floor( 2^64 \* frac(sqrt(3)) )                         |
+| `d0` | `0x3C6EF372FE94F82B` | floor( 2^64 \* frac(sqrt(5)) )                         |
 
-These are the same constants used in SHA-512 and BLAKE2, providing a well-distributed, bias-free starting point.
+> `frac(x)` denotes the fractional part of x. These values are well-distributed and bias-free, providing a neutral starting point for key-dependent initialization.
 
 ### 3.2 State Transition Model
 
-Each processing step (key byte or plaintext byte) drives a full state transition:
+Every processing step — absorbing a key byte or encrypting a plaintext byte — drives a full three-stage state update:
 
-$$\text{ACC}_{t+1} = \text{accumulator\_round}\Bigl(\text{heap\_mix}\bigl(\text{stack\_mix}(\text{ACC}_t,\ v_t),\ s_t\bigr)\Bigr)$$
+```
+ACC[t+1]  =  accumulator_round(
+                 heap_mix(
+                     stack_mix( ACC[t], v[t] ),
+                 s[t] )
+             )
+```
 
-where $v_t$ and $s_t$ are step-specific values derived from the current input and accumulator.
+where `v[t]` and `s[t]` are step-specific seed values derived from the current input byte and the current accumulator.
 
 ---
 
@@ -91,33 +129,34 @@ where $v_t$ and $s_t$ are step-specific values derived from the current input an
 ### 4.1 Bitwise Rotation — ROTL / ROTR
 
 ```
-ROTL(x, r):  (x << r) | (x >> (64 - r))
-ROTR(x, r):  (x >> r) | (x << (64 - r))
+ROTL(x, r)  =  (x << r) | (x >> (64 - r))
+ROTR(x, r)  =  (x >> r) | (x << (64 - r))
 ```
 
-**Mathematical definitions:**
+Equivalently:
 
-$$\text{ROTL}(x,\ r) = (x \lll r) = (x \cdot 2^r) \bmod (2^{64} - 1) \text{ [approx.]}$$
+```
+ROTL(x, r)  =  ROTR(x, 64 - r)
+ROTR(x, r)  =  ROTL(x, 64 - r)
+```
 
-$$\text{ROTR}(x,\ r) = (x \ggg r) = \text{ROTL}(x,\ 64 - r)$$
+**Diffusion property:** A single-bit flip in `x` produces exactly one bit flip in `ROTL(x, r)`, shifted to a different position. When composed with XOR and addition — which mix bits across positions — this ensures a local change propagates to all 64 bit positions across a small number of rounds.
 
-**Diffusion effect:** A single-bit change in $x$ produces exactly one bit change in $\text{ROTL}(x,r)$ but at a _different position_, enabling the XOR and addition operations in mixing functions to spread that change across multiple words rapidly.
-
-> In `accumulator_round`, four consecutive rotations with prime-like offsets (17, 23, 31, 47) are used to ensure no short cycles exist within a 64-bit word.
+> The `accumulator_round` uses rotation offsets **17, 23, 31, 47** — all prime numbers — to avoid short internal cycles within a 64-bit word.
 
 ---
 
 ### 4.2 Stack Mixing — `stack_mix`
 
-**Purpose:** Fold transient stack memory values into all four accumulator words, introducing data-dependent entropy from the processor stack frame.
+**Purpose:** Fold eight transient stack-allocated values into all four accumulator words, introducing data-dependent entropy from the processor call stack.
 
-**C Implementation (annotated):**
+**C Source:**
 
 ```c
 void stack_mix(ACC *acc, uint64_t v) {
-    uint64_t stack_buf[8];   // 8 × 64-bit values on the stack
+    uint64_t stack_buf[8];
 
-    for(int i = 0; i < 8; i++) {
+    for (int i = 0; i < 8; i++) {
         stack_buf[i] = rotl(v ^ (acc->a + i), i + 1);
         acc->a ^= stack_buf[i];
         acc->b += rotl(stack_buf[i], (i + 3) % 64);
@@ -127,42 +166,41 @@ void stack_mix(ACC *acc, uint64_t v) {
 }
 ```
 
-**Full per-iteration formulas** (for iteration $i \in [0,7]$):
-
-$$S_i = \text{ROTL}\bigl(v \oplus (a + i),\; i + 1\bigr)$$
-
-$$a \leftarrow a \oplus S_i$$
-
-$$b \leftarrow b + \text{ROTL}(S_i,\; (i + 3) \bmod 64)$$
-
-$$c \leftarrow c \oplus (b + S_i)$$
-
-$$d \leftarrow \text{ROTL}(d \oplus c,\; 7)$$
-
-**Dependency chain per iteration:**
+**Per-iteration update formulas** — for each `i` from `0` to `7`:
 
 ```
-v, a ──► S_i ──► a'
-              └──► b' ──► c' ──► d'
+S[i]  =  ROTL( v XOR (a + i),  i + 1 )
+
+a  <--  a XOR S[i]
+b  <--  b + ROTL( S[i],  (i + 3) mod 64 )
+c  <--  c XOR (b + S[i])
+d  <--  ROTL( d XOR c,  7 )
 ```
 
-Every word is a function of all preceding words after iteration $i$, guaranteeing full intra-state dependency after 8 rounds.
+**Intra-iteration dependency chain:**
 
-**Stack entropy source:** The array `stack_buf` resides at a runtime-determined stack address. While the _values_ are deterministic given $(v, \text{ACC})$, the addresses interact with CPU branch prediction, cache lines, and ASLR-randomized stack base, contributing to implementation-level non-determinism that complicates side-channel modelling.
+```
+v, a  -->  S[i]  -->  a'
+                  |-->  b'  -->  c'  -->  d'
+```
+
+After all 8 iterations, every output word `(a', b', c', d')` is a non-linear function of all four input words and the seed `v`. Full intra-state dependency is guaranteed by iteration 8.
+
+**Stack entropy note:** `stack_buf` is allocated at a runtime-determined stack address influenced by ASLR, calling conventions, and current stack depth. The computed values inside the buffer are deterministic given `(v, ACC)`, but their memory addresses introduce microarchitectural variation (cache-line placement, prefetcher behavior) that complicates physical side-channel modelling.
 
 ---
 
 ### 4.3 Heap Mixing — `heap_mix`
 
-**Purpose:** Allocate a 512-byte heap buffer whose address is non-deterministic (OS/allocator-dependent), fold it into the state across 64 iterations.
+**Purpose:** Allocate a 512-byte heap buffer at an OS-determined (non-deterministic) address, apply 64 rounds of ARX mixing into the accumulator, then release the buffer.
 
-**C Implementation (annotated):**
+**C Source:**
 
 ```c
 void heap_mix(ACC *acc, uint64_t seed) {
-    uint64_t *heap = malloc(64 * sizeof(uint64_t));   // 512 bytes on heap
+    uint64_t *heap = malloc(64 * sizeof(uint64_t));   // 512 bytes
 
-    for(int i = 0; i < 64; i++) {
+    for (int i = 0; i < 64; i++) {
         heap[i] = rotl(seed ^ (acc->a + i), (i % 31) + 1);
         acc->a += heap[i];
         acc->b ^= rotl(heap[i], (i % 17) + 3);
@@ -174,37 +212,42 @@ void heap_mix(ACC *acc, uint64_t seed) {
 }
 ```
 
-**Per-iteration formulas** (for $i \in [0, 63]$):
+**Per-iteration update formulas** — for each `i` from `0` to `63`:
 
-$$H_i = \text{ROTL}\bigl(\text{seed} \oplus (a + i),\; (i \bmod 31) + 1\bigr)$$
+```
+H[i]  =  ROTL( seed XOR (a + i),  (i mod 31) + 1 )
 
-$$a \leftarrow a + H_i$$
+a  <--  a + H[i]
+b  <--  b XOR ROTL( H[i],  (i mod 17) + 3 )
+c  <--  c + (b XOR H[i])
+d  <--  d XOR ROTL( c,  (i mod 13) + 5 )
+```
 
-$$b \leftarrow b \oplus \text{ROTL}(H_i,\; (i \bmod 17) + 3)$$
+**Rotation schedule — three independent moduli:**
 
-$$c \leftarrow c + (b \oplus H_i)$$
+| Update target        | Rotation formula | Period | Range of values |
+| -------------------- | ---------------- | ------ | --------------- |
+| `H[i]` seed rotation | `(i mod 31) + 1` | 31     | 1 to 31         |
+| `b` update           | `(i mod 17) + 3` | 17     | 3 to 19         |
+| `d` update           | `(i mod 13) + 5` | 13     | 5 to 17         |
 
-$$d \leftarrow d \oplus \text{ROTL}(c,\; (i \bmod 13) + 5)$$
+The three moduli — **31, 17, 13** — are pairwise coprime, so the joint rotation triple `(rH, rb, rd)` repeats with period:
 
-**Rotation schedule analysis:**
+```
+lcm(31, 17, 13)  =  6851  >>  64 iterations
+```
 
-| Word                | Rotation modulus   | Period | Values used       |
-| ------------------- | ------------------ | ------ | ----------------- |
-| $H_i$ seed rotation | $(i \bmod 31) + 1$ | 31     | $\{1 \ldots 31\}$ |
-| $b$ update          | $(i \bmod 17) + 3$ | 17     | $\{3 \ldots 19\}$ |
-| $d$ update          | $(i \bmod 13) + 5$ | 13     | $\{5 \ldots 17\}$ |
+No two iterations within a single `heap_mix` call ever use the same rotation triple.
 
-The three moduli (31, 17, 13) are mutually coprime, so the joint rotation pattern has period $\text{lcm}(31,17,13) = 6851 \gg 64$, meaning no two iterations ever use the same rotation triplet within a single `heap_mix` call.
-
-**Memory-dependent entropy:** The heap allocation address `heap` varies each call due to ASLR and allocator state. While the _values_ stored in the buffer are deterministically computed, the cache-line layout, page mapping, and hardware prefetcher behavior introduce timing and microarchitectural variations that are invisible to a pure algorithmic model.
+**Memory-dependent entropy note:** The pointer returned by `malloc` varies each call due to ASLR and allocator free-list state. The buffer occupies different cache lines on each invocation, making cache-timing-based side-channel attacks significantly harder to mount than classical S-box cache attacks on AES.
 
 ---
 
 ### 4.4 Accumulator Round — `accumulator_round`
 
-**Purpose:** Apply a final non-linear, ARX (Add-Rotate-XOR) compression across all four state words. This is analogous to the _permutation step_ in sponge constructions.
+**Purpose:** Apply a final non-linear ARX (Add-Rotate-XOR) permutation across all four 64-bit state words. Structurally analogous to the permutation step in sponge constructions such as Keccak.
 
-**C Implementation:**
+**C Source:**
 
 ```c
 void accumulator_round(ACC *acc) {
@@ -215,24 +258,35 @@ void accumulator_round(ACC *acc) {
 }
 ```
 
-**Formulas:**
+**Update formulas — applied sequentially (each line uses the updated value from the line above):**
 
-$$a \leftarrow \text{ROTL}(a \oplus d,\ 17)$$
+```
+a  <--  ROTL( a XOR d,  17 )
+b  <--  ROTL( b + a,    23 )
+c  <--  ROTL( c XOR b,  31 )
+d  <--  ROTL( d + c,    47 )
+```
 
-$$b \leftarrow \text{ROTL}(b + a,\ 23)$$
+**Why these rotation constants?**
 
-$$c \leftarrow \text{ROTL}(c \oplus b,\ 31)$$
+| Constant | Property                        |
+| -------- | ------------------------------- |
+| 17       | Prime                           |
+| 23       | Prime                           |
+| 31       | Prime (Mersenne prime: 2^5 - 1) |
+| 47       | Prime                           |
 
-$$d \leftarrow \text{ROTL}(d + c,\ 47)$$
+All four constants are prime, avoiding short internal word cycles. The pattern alternates XOR and addition — operations from two algebraically incompatible groups (GF(2)^64 and Z/2^64 Z) — making linear approximations over either group degrade rapidly.
 
-**Rotation constants (17, 23, 31, 47)** are all prime numbers, chosen to avoid short cycles and maximize the period of the internal permutation. The alternating XOR/ADD pattern creates algebraic incompatibility between GF(2) and $\mathbb{Z}_{2^{64}}$ analyses, a property shared by ChaCha20 and BLAKE2.
+**Single-pass full diffusion trace — a 1-bit difference in `a`:**
 
-**Single-pass diffusion:** A 1-bit difference in $a$ before this function propagates to all four output words in a single call:
-
-- $a \oplus d$ spreads the bit to $a'$
-- $b + a'$ carries it into $b'$ (addition carry chain)
-- $c \oplus b'$ carries it into $c'$
-- $d + c'$ carries it into $d'$
+```
+Step 1:  ROTL(a XOR d, 17)   -->  1-bit change enters a'
+Step 2:  ROTL(b + a', 23)   -->  addition carry propagates change into b'
+Step 3:  ROTL(c XOR b', 31) -->  change reaches c'
+Step 4:  ROTL(d + c', 47)   -->  change reaches d'
+         All 4 words affected after 1 call.
+```
 
 ---
 
@@ -240,87 +294,101 @@ $$d \leftarrow \text{ROTL}(d + c,\ 47)$$
 
 ### 5.1 Overview
 
-Key initialization transforms a variable-length byte key $K = [K_0, K_1, \ldots, K_{\ell-1}]$ into the initial 256-bit accumulator state. Each key byte drives a full three-stage state update.
+Key initialization maps a variable-length byte key `K[0..L-1]` to a unique 256-bit accumulator state. Each key byte drives one complete three-stage state update cycle.
 
-### 5.2 Algorithm
+**C Source:**
 
 ```c
 void init_acc(ACC *acc, const uint8_t *key, size_t len) {
-    // Load magic constants
     acc->a = 0x9E3779B97F4A7C15ULL;
     acc->b = 0x6A09E667F3BCC909ULL;
     acc->c = 0xBB67AE8584CAA73BULL;
     acc->d = 0x3C6EF372FE94F82BULL;
 
-    for(size_t i = 0; i < len; i++) {
+    for (size_t i = 0; i < len; i++) {
         acc->a ^= key[i] + rotl(acc->d, i % 63);   // Key absorption
         stack_mix(acc, key[i]);                       // Stack entropy
         heap_mix(acc, key[i] ^ acc->a);              // Heap entropy
-        accumulator_round(acc);                       // Non-linear mix
+        accumulator_round(acc);                       // Non-linear round
     }
 }
 ```
 
-### 5.3 Per-Byte Update Formula
+### 5.2 Per-Key-Byte Update — Four Steps
 
-For key byte index $i$:
+For key byte index `i` with value `K[i]`:
 
-**Step 1 — Key Absorption:**
-$$a \leftarrow a \oplus \bigl(K_i + \text{ROTL}(d,\ i \bmod 63)\bigr)$$
-
-**Step 2 — Stack Mixing:**
-$$\text{ACC} \leftarrow \text{stack\_mix}(\text{ACC},\ K_i)$$
-
-**Step 3 — Heap Mixing (seed = $K_i \oplus a$):**
-$$\text{ACC} \leftarrow \text{heap\_mix}(\text{ACC},\ K_i \oplus a)$$
-
-**Step 4 — Accumulator Round:**
-$$\text{ACC} \leftarrow \text{accumulator\_round}(\text{ACC})$$
-
-### 5.4 Key Absorption Flow
+**Step 1 — Key Absorption into word `a`:**
 
 ```
-Initial Constants
-(a₀, b₀, c₀, d₀)
-        │
-        ▼ for each key byte Kᵢ
-┌───────────────────────┐
-│  a ⊕= (Kᵢ + ROTL(d, i%63))  │  ← Key Absorption
-└───────────────────────┘
-        │
-        ▼
-┌───────────────────────┐
-│     stack_mix(ACC, Kᵢ)       │  ← Stack Entropy (8 iters)
-└───────────────────────┘
-        │
-        ▼
-┌───────────────────────┐
-│  heap_mix(ACC, Kᵢ ⊕ a)      │  ← Heap Entropy (64 iters)
-└───────────────────────┘
-        │
-        ▼
-┌───────────────────────┐
-│   accumulator_round(ACC)     │  ← Non-linear ARX
-└───────────────────────┘
-        │
-        ▼  (next key byte)
-   Final ACC state
+a  <--  a XOR ( K[i]  +  ROTL(d,  i mod 63) )
 ```
 
-### 5.5 Key Length Impact
+**Step 2 — Stack Mixing (8 inner iterations):**
 
-For a key of $\ell$ bytes, each byte triggers:
+```
+ACC  <--  stack_mix( ACC,  K[i] )
+```
 
-- 1 key absorption operation
-- 8 iterations of `stack_mix`
-- 64 iterations of `heap_mix`
-- 1 `accumulator_round`
+**Step 3 — Heap Mixing with seed = `K[i] XOR a` (64 inner iterations):**
 
-**Total operations per key byte:** 74 inner loop iterations + 1 ARX round.  
-**For a 16-byte key:** 1,184 inner iterations.  
-**For a 32-byte key:** 2,368 inner iterations.
+```
+ACC  <--  heap_mix( ACC,  K[i] XOR a )
+```
 
-> The variable-length key schedule means **there is no key length upper bound**; longer keys increase initialization cost linearly but improve the entropy saturation of the initial state.
+**Step 4 — Non-linear ARX Round:**
+
+```
+ACC  <--  accumulator_round( ACC )
+```
+
+### 5.3 Key Schedule Flow Diagram
+
+```
+  ( a0, b0, c0, d0 )   <-- magic constants
+         |
+         |  repeat for i = 0, 1, ..., L-1
+         v
+  +----------------------------------------------+
+  |  STEP 1 — Key Absorption                     |
+  |  a <-- a XOR (K[i] + ROTL(d, i mod 63))     |
+  +----------------------+-----------------------+
+                         |
+                         v
+  +----------------------------------------------+
+  |  STEP 2 — stack_mix(ACC, K[i])              |
+  |  8 iterations of ARX on stack buffer        |
+  +----------------------+-----------------------+
+                         |
+                         v
+  +----------------------------------------------+
+  |  STEP 3 — heap_mix(ACC, K[i] XOR a)        |
+  |  64 iterations of ARX on heap buffer        |
+  +----------------------+-----------------------+
+                         |
+                         v
+  +----------------------------------------------+
+  |  STEP 4 — accumulator_round(ACC)            |
+  |  a <-- ROTL(a XOR d, 17)                   |
+  |  b <-- ROTL(b + a,   23)                   |
+  |  c <-- ROTL(c XOR b, 31)                   |
+  |  d <-- ROTL(d + c,   47)                   |
+  +----------------------+-----------------------+
+                         |
+                         v  (next key byte, or done)
+                   Final ACC[0]
+```
+
+### 5.4 Key Length and Work Factor
+
+| Key length | Inner loop iterations     | ARX rounds |
+| ---------- | ------------------------- | ---------- |
+| 16 bytes   | 16 × (8 + 64) = **1,152** | 16         |
+| 17 bytes   | 17 × 72 = **1,224**       | 17         |
+| 32 bytes   | 32 × 72 = **2,304**       | 32         |
+| N bytes    | N × 72                    | N          |
+
+Key initialization cost grows linearly with key length. There is no enforced maximum — arbitrarily long keys are absorbed byte-by-byte.
 
 ---
 
@@ -333,13 +401,13 @@ void encrypt(uint8_t *data, size_t len, const uint8_t *key, size_t klen) {
     ACC acc;
     init_acc(&acc, key, klen);
 
-    for(size_t i = 0; i < len; i++) {
-        uint64_t mix = acc.a ^ acc.b ^ acc.c ^ acc.d;     // Keystream word
-        data[i] ^= (uint8_t)(mix & 0xFF);                  // Encrypt byte
+    for (size_t i = 0; i < len; i++) {
+        uint64_t mix = acc.a ^ acc.b ^ acc.c ^ acc.d;   // 64-bit keystream word
+        data[i] ^= (uint8_t)(mix & 0xFF);               // XOR lowest byte
 
-        stack_mix(&acc, data[i]);                           // Update: ciphertext byte
-        heap_mix(&acc, mix ^ data[i]);                      // Update: mix ⊕ ciphertext
-        accumulator_round(&acc);                            // Final round
+        stack_mix(&acc, data[i]);                        // State update with C[i]
+        heap_mix(&acc, mix ^ data[i]);                   // State update with mix XOR C[i]
+        accumulator_round(&acc);
     }
 }
 ```
@@ -347,47 +415,54 @@ void encrypt(uint8_t *data, size_t len, const uint8_t *key, size_t klen) {
 ### 6.2 Per-Byte Formulas
 
 **Keystream generation:**
-$$\text{ks}_i = (a \oplus b \oplus c \oplus d) \mathbin{\&} \texttt{0xFF}$$
-
-**Encryption:**
-$$C_i = M_i \oplus \text{ks}_i$$
-
-**State update (with $C_i$ already computed):**
-$$\text{ACC} \leftarrow \text{stack\_mix}(\text{ACC},\ C_i)$$
-$$\text{ACC} \leftarrow \text{heap\_mix}(\text{ACC},\ \text{ks}_i' \oplus C_i)$$
-$$\text{ACC} \leftarrow \text{accumulator\_round}(\text{ACC})$$
-
-where $\text{ks}_i' = a \oplus b \oplus c \oplus d$ (the full 64-bit word before masking).
-
-### 6.3 Encryption Flow
 
 ```
-Key ──► init_acc ──► ACC₀
-                       │
-          ┌────────────┤
-          │            │  for each plaintext byte Mᵢ
-          ▼            │
-   ks = (a⊕b⊕c⊕d) & 0xFF
-          │            │
-   Cᵢ = Mᵢ ⊕ ks      │
-          │            │
-   stack_mix(ACC, Cᵢ)  │
-          │            │
-   heap_mix(ACC, ks'⊕Cᵢ)
-          │            │
-   accumulator_round    │
-          │            │
-          └────────────┘
-                       │
-          Output: C₀ C₁ C₂ ... Cₙ (as hex)
+mix[i]  =  a XOR b XOR c XOR d        (full 64-bit word)
+ks[i]   =  mix[i]  &  0xFF            (lowest 8 bits)
+```
+
+**Encryption:**
+
+```
+C[i]  =  M[i] XOR ks[i]
+```
+
+**Accumulator update — using the just-produced ciphertext byte `C[i]`:**
+
+```
+ACC  <--  stack_mix( ACC,  C[i] )
+ACC  <--  heap_mix( ACC,  mix[i] XOR C[i] )
+ACC  <--  accumulator_round( ACC )
+```
+
+### 6.3 Encryption Flow Diagram
+
+```
+Key  -->  init_acc  -->  ACC[0]
+                            |
+           +----------------+  for i = 0, 1, ..., N-1
+           |                |
+           |   mix[i] = a XOR b XOR c XOR d
+           |   ks[i]  = mix[i] & 0xFF
+           |                |
+           |   C[i]  =  M[i] XOR ks[i]     <-- encrypt byte
+           |                |
+           |   stack_mix(ACC, C[i])
+           |   heap_mix(ACC, mix[i] XOR C[i])
+           |   accumulator_round(ACC)
+           |                |
+           +----------------+   ACC[i+1] ready for next byte
+                            |
+          Output:   C[0] C[1] ... C[N-1]
+          Printed:  %02X %02X ... %02X
 ```
 
 ### 6.4 Output Encoding
 
-All ciphertext bytes are output as **uppercase hexadecimal pairs** to handle the full 256-byte space without control character issues:
+Each ciphertext byte is printed as a two-character uppercase hex pair to safely represent all 256 possible values:
 
 ```c
-printf("%02X", data[i]);   // e.g., byte 0xAB → "AB"
+printf("%02X", data[i]);   // Example: 0xAB --> "AB"
 ```
 
 ---
@@ -401,12 +476,12 @@ void decrypt(uint8_t *data, size_t len, const uint8_t *key, size_t klen) {
     ACC acc;
     init_acc(&acc, key, klen);
 
-    for(size_t i = 0; i < len; i++) {
-        uint64_t mix = acc.a ^ acc.b ^ acc.c ^ acc.d;
-        uint8_t cipher = data[i];           // Save raw ciphertext byte
-        data[i] ^= (uint8_t)(mix & 0xFF);  // Recover plaintext
+    for (size_t i = 0; i < len; i++) {
+        uint64_t mix  = acc.a ^ acc.b ^ acc.c ^ acc.d;
+        uint8_t  cipher = data[i];            // Save raw ciphertext byte C[i]
+        data[i] ^= (uint8_t)(mix & 0xFF);    // Recover plaintext M[i]
 
-        stack_mix(&acc, cipher);            // Update with ciphertext (same as encrypt)
+        stack_mix(&acc, cipher);              // State update with C[i] (same as encrypt)
         heap_mix(&acc, mix ^ cipher);
         accumulator_round(&acc);
     }
@@ -415,276 +490,351 @@ void decrypt(uint8_t *data, size_t len, const uint8_t *key, size_t klen) {
 
 ### 7.2 Per-Byte Formulas
 
-**Keystream generation** (identical to encryption):
-$$\text{ks}_i = (a \oplus b \oplus c \oplus d) \mathbin{\&} \texttt{0xFF}$$
+**Keystream generation** (identical to the encryption path):
+
+```
+mix[i]  =  a XOR b XOR c XOR d
+ks[i]   =  mix[i]  &  0xFF
+```
 
 **Decryption:**
-$$M_i = C_i \oplus \text{ks}_i$$
 
-**State update (using saved $C_i$, NOT $M_i$):**
-$$\text{ACC} \leftarrow \text{stack\_mix}(\text{ACC},\ C_i)$$
-$$\text{ACC} \leftarrow \text{heap\_mix}(\text{ACC},\ \text{ks}_i' \oplus C_i)$$
-$$\text{ACC} \leftarrow \text{accumulator\_round}(\text{ACC})$$
+```
+M[i]  =  C[i] XOR ks[i]
+```
+
+**Accumulator update — using the saved ciphertext byte `C[i]`:**
+
+```
+ACC  <--  stack_mix( ACC,  C[i] )
+ACC  <--  heap_mix( ACC,  mix[i] XOR C[i] )
+ACC  <--  accumulator_round( ACC )
+```
 
 ### 7.3 Symmetry Proof
 
-The cipher is symmetric because:
+The cipher is symmetric because the state update in both directions consumes **the ciphertext byte `C[i]`**, not the plaintext. This guarantees that `ACC[i+1]` is identical on both paths given the same key.
 
-1. The same `init_acc` produces identical $\text{ACC}_0$ for the same key.
-2. The keystream byte $\text{ks}_i$ depends only on $\text{ACC}_i$, not on $M_i$ or $C_i$.
-3. The state update after byte $i$ uses **the ciphertext byte $C_i$** in both directions, so $\text{ACC}_{i+1}$ is identical in both encrypt and decrypt paths.
+```
+Claim:  ACC_encrypt[i+1]  =  ACC_decrypt[i+1]  for all i
 
-Formally: since $C_i = M_i \oplus \text{ks}_i$ and $\text{ks}_i \oplus \text{ks}_i = 0$:
-$$M_i = C_i \oplus \text{ks}_i = (M_i \oplus \text{ks}_i) \oplus \text{ks}_i = M_i \quad \checkmark$$
+Proof (by induction):
+  Base case:    ACC[0] is identical — same key, same init_acc call.
+  Inductive step:
+    Encrypt feeds  C[i] = M[i] XOR ks[i]  into the state update.
+    Decrypt saves C[i] before XOR, feeds the same C[i] into state update.
+    Therefore the state transitions are identical --> ACC[i+1] matches.  QED
+
+Correctness of decryption:
+  M[i] = C[i] XOR ks[i]
+       = (M[i] XOR ks[i]) XOR ks[i]
+       = M[i] XOR (ks[i] XOR ks[i])
+       = M[i] XOR 0
+       = M[i]   (correct)
+```
 
 ---
 
 ## 8. Security Analysis
 
-> **Important Disclaimer:** The following analysis is a _design-intent_ assessment based on the cipher's structure. It has **not** been validated by formal cryptanalysis, third-party audit, or peer review. Claims below are theoretical properties, not proven guarantees.
+> ⚠️ **Disclaimer:** The analysis below describes _design-intent properties_ based on structural inspection. None of these properties have been formally proven or validated by independent cryptanalysis. MASC-256 is a research cipher; treat all security claims as theoretical until external review confirms them.
 
 ### 8.1 Keystream Entropy
 
-The keystream byte at position $i$ is:
-$$\text{ks}_i = (a_i \oplus b_i \oplus c_i \oplus d_i) \mathbin{\&} \texttt{0xFF}$$
+The keystream word at step `i` is:
 
-If the four 64-bit words are treated as independently uniform (after key initialization), the XOR of four uniform values is itself uniform. The expected entropy per keystream byte:
+```
+mix[i]  =  a[i] XOR b[i] XOR c[i] XOR d[i]
+ks[i]   =  mix[i]  &  0xFF
+```
 
-$$H(\text{ks}_i) = 8 \text{ bits (maximum)}$$
+If the four 64-bit words were independently and uniformly distributed, their XOR would also be uniform:
 
-In practice, the words are not independent — they evolve through shared state — but the nonlinear mixing through both addition and XOR (which are algebraically incompatible) makes statistical correlation between consecutive keystream bytes computationally hard to exploit.
+```
+H(ks[i])  =  8 bits   (maximum entropy for a single byte)
+```
+
+The four words are not strictly independent — they share a common update path — but the combination of XOR over GF(2)^64 and addition over Z/2^64 Z makes linear correlation between consecutive keystream bytes computationally hard to exploit.
 
 ### 8.2 Avalanche Effect
 
-The avalanche criterion requires that a 1-bit change in input produces approximately a 50% change in output bits (Hamming distance ≈ 128 bits for 256-bit state, ≈ 4 bits for the 8-bit output).
+A 1-bit change in a key byte or plaintext byte should, after one full state update cycle, produce approximately 50% differing bits in the 256-bit state:
 
-**Single-byte input change propagation:**
+```
+Expected Hamming distance from 1-bit input change:
+  ~128 bits out of 256  (approx. 50%)
+```
 
-| Step                  | Words affected | Mechanism                                            |
-| --------------------- | -------------- | ---------------------------------------------------- |
-| Key absorption        | $a$            | $a \leftarrow a \oplus (\delta + \text{ROTL}(d, r))$ |
-| `stack_mix` (8 iters) | $a, b, c, d$   | Cross-word XOR and addition                          |
-| `heap_mix` (64 iters) | $a, b, c, d$   | 64 rounds of ARX diffusion                           |
-| `accumulator_round`   | $a, b, c, d$   | Final ARX mixing                                     |
+**Propagation trace through `accumulator_round` alone:**
 
-After the full state update, an expected Hamming distance of $\approx 128$ bits (50%) from the 256-bit state change is consistent with similar ARX constructions. Exact measurement requires empirical testing (see [Section 9](#9-test-vectors) for a vector-based sanity check).
+```
+a' = ROTL(a XOR d, 17)     -->  1-bit change in a exits as 1-bit change in a'
+b' = ROTL(b + a', 23)      -->  addition carry chain propagates change into b'
+c' = ROTL(c XOR b', 31)    -->  change reaches c'
+d' = ROTL(d + c', 47)      -->  change reaches d'
+Result: all 4 words affected after 1 accumulator_round call.
+```
+
+After the preceding 64 iterations of `heap_mix`, the change has already spread extensively before `accumulator_round` executes.
 
 ### 8.3 Resistance to Linear Cryptanalysis
 
-Linear cryptanalysis looks for affine approximations $L(P) \oplus L(C) = 0$ with probability $p \neq 1/2$.
+Linear cryptanalysis searches for affine approximations of the form:
 
-**Mitigating factors in MASC-256:**
+```
+L(P) XOR L(C) = 0    with probability p != 1/2
+```
 
-- **Mixed algebraic groups:** Addition in $\mathbb{Z}_{2^{64}}$ and XOR in $\mathbb{F}_2^{64}$ are algebraically incompatible. Linear approximations of $a + b$ over $\mathbb{F}_2$ have maximum bias $\epsilon \leq 2^{-1}$ per bit, decaying rapidly with word width.
-- **64 iterations of `heap_mix`:** Each iteration compounds the approximation error, producing exponential bias reduction: $\epsilon_{64} \leq (1/2)^{64}$ for simple linear trails.
-- **State-feedback:** Because the state after byte $i$ feeds into the keystream for byte $i+1$, a linear distinguisher must span the entire message, amplifying the required data complexity exponentially.
+**Structural mitigations in MASC-256:**
+
+1. **Mixed algebraic groups:** XOR operates over GF(2)^64; addition operates over Z/2^64 Z. These groups are algebraically incompatible — a linear approximation that holds over one group breaks down in the other. Every `heap_mix` iteration combines both operations.
+
+2. **64 compounding iterations:** A linear bias `e` per iteration compounds to approximately `e^64` after 64 rounds — negligibly small for any realistic `e`.
+
+3. **State feedback:** The keystream byte at position `i+1` depends on the full state after processing byte `i`, including the ciphertext byte `C[i]`. A linear distinguisher must account for the full feedback chain, increasing required data exponentially.
 
 ### 8.4 Resistance to Differential Cryptanalysis
 
-Differential cryptanalysis tracks how input differences $\Delta M$ propagate to output differences $\Delta C$.
+Differential cryptanalysis tracks how a plaintext difference `deltaM` propagates to a ciphertext difference `deltaC`.
 
-**Key property:** The state update mixes in the _ciphertext_ byte $C_i$, not $M_i$. For two messages $M$ and $M'$ with $M_i \neq M_i'$, the ciphertext bytes $C_i = M_i \oplus \text{ks}_i$ and $C_i' = M_i' \oplus \text{ks}_i$ differ in exactly the same bits as $M_i \oplus M_i'$. These different ciphertext bytes then drive divergent state updates, so $\text{ACC}_{i+1} \neq \text{ACC}_{i+1}'$ for subsequent positions.
+**Key structural property:** The accumulator is updated with the **ciphertext byte `C[i]`**, not the plaintext `M[i]`.
 
-This _self-synchronizing differential divergence_ means that a differential characteristic valid at position $i$ does not extend to position $i+1$ with high probability, defeating multi-step differential trails.
+For two plaintexts `M` and `M'` differing at position `i`:
 
-### 8.5 Memory-Dependent Side-Channel Resistance
+```
+C[i]   = M[i]  XOR ks[i]
+C'[i]  = M'[i] XOR ks[i]     (same ks because ACC[i] is the same)
 
-A timing side-channel on `heap_mix` is theoretically possible if the adversary can:
+deltaC[i] = C[i] XOR C'[i]  =  M[i] XOR M'[i]  =  deltaM[i]
+```
 
-1. Precisely measure `malloc` execution time.
-2. Correlate that timing to the heap address (which depends on allocator state).
-3. Infer `seed` or `acc->a` from that address.
+Both ciphertexts differ at `C[i]`, and these differing bytes drive **divergent state updates**, meaning `ACC[i+1] != ACC'[i+1]`. A differential characteristic valid at step `i` does not extend to step `i+1` with high probability, defeating multi-step differential trails.
 
-In practice:
+### 8.5 Memory-Dependent Side-Channel Properties
 
-- ASLR randomizes heap base addresses per-process run.
-- `malloc` timing depends on the allocator's free-list state, which changes unpredictably.
-- Cache-timing attacks on the heap buffer access pattern would require cache-line-level resolution of a 512-byte buffer at a non-constant address — a significantly harder target than S-box cache attacks on AES.
+The `malloc` call inside `heap_mix` introduces runtime variability:
 
-However, **no formal cache-timing analysis has been performed.** This is a claimed property, not a proven one.
+| Factor                         | Effect on side-channel attack surface          |
+| ------------------------------ | ---------------------------------------------- |
+| ASLR randomizes heap base      | Heap buffer occupies unpredictable cache lines |
+| Allocator free-list state      | `malloc` timing varies across calls            |
+| 512-byte buffer access pattern | Cache-line coverage changes per call           |
+
+A timing side-channel would require an adversary to measure `malloc` execution time, correlate that to the returned heap address, and infer `seed` or `acc->a`. In practice, ASLR and allocator non-determinism make this significantly harder than classical AES S-box cache attacks.
+
+> **Caveat:** No formal cache-timing or power analysis has been performed. These are claimed structural properties only.
 
 ### 8.6 Key Space
 
-For an $\ell$-byte key drawn from the full 256-byte alphabet:
+For a key of length `L` bytes drawn from the full 256-symbol alphabet:
 
-$$|\mathcal{K}| = 256^\ell = 2^{8\ell}$$
+```
+|K|  =  256^L  =  2^(8 * L)
+```
 
-For a 32-byte (256-bit) key: $|\mathcal{K}| = 2^{256}$, matching AES-256's key space cardinality.
+| Key length | Key space cardinality                |
+| ---------- | ------------------------------------ |
+| 16 bytes   | 2^128                                |
+| 32 bytes   | 2^256 (equal cardinality to AES-256) |
+| 64 bytes   | 2^512                                |
 
 ### 8.7 State Recovery Attack Complexity
 
-An adversary attempting to recover the full 256-bit state from keystream bytes must:
+To recover the 256-bit state from observed keystream bytes, an adversary must:
 
-1. Collect keystream bytes $\text{ks}_0, \text{ks}_1, \ldots, \text{ks}_n$.
-2. Invert $n$ coupled ARX state transitions.
-3. Match to the initial state space of $2^{256}$ possibilities.
+1. Collect keystream bytes `ks[0], ks[1], ..., ks[n]`.
+2. Invert `n` coupled ARX state transitions (each involving 64 heap rounds + 8 stack rounds + 1 ARX round).
+3. Search a space of `2^256` candidate initial states.
 
-Given the non-invertibility of `heap_mix` (malloc'd buffer is freed; address is lost), direct algebraic inversion is infeasible. Brute force remains at $O(2^{256})$.
+The `heap_mix` function frees its buffer after each call — the heap addresses used during computation are irrecoverable post-execution. Direct algebraic inversion is infeasible; brute-force complexity remains `O(2^256)`.
 
 ---
 
 ## 9. Test Vectors
 
-### 9.1 Reference Test
-
-**Key (ASCII):** `UltraEncryptedKey`  
-**Key (Hex):** `556C7472614 56E637279707465644B6579`  
-**Key Length:** 17 bytes
-
-**Plaintext (ASCII):** `Advanced Memory Encryption System`  
-**Plaintext (Hex):** `416476616E636564204D656D6F727920456E6372797074696F 6E2053797374656D`  
-**Plaintext Length:** 33 bytes
-
-**Expected Output (compile and run `main.c` to verify):**
+### 9.1 Reference Test Parameters
 
 ```
-Encrypted: [Run ./build/Debug/acc_crypto to generate]
+Key (ASCII):       UltraEncryptedKey
+Key (hex):         55 6C 74 72 61 45 6E 63 72 79 70 74 65 64 4B 65 79
+Key length:        17 bytes
+
+Plaintext (ASCII): Advanced Memory Encryption System
+Plaintext (hex):   41 64 76 61 6E 63 65 64 20 4D 65 6D 6F 72 79 20
+                   45 6E 63 72 79 70 74 69 6F 6E 20 53 79 73 74 65 6D
+Plaintext length:  33 bytes
+```
+
+### 9.2 Expected Behavior
+
+```
+$ ./build/Debug/acc_crypto
+Encrypted: <66 uppercase hex characters — 33 ciphertext bytes>
 Decrypted: Advanced Memory Encryption System
 ```
 
-> Since the cipher's heap allocation addresses may vary across platforms and OS versions (due to ASLR), the encrypted hex output **will differ between executions on different platforms** if memory-address values contribute indirectly. However, the ciphertext values must be deterministic on a single clean execution because `heap_mix` stores computed values in the heap buffer — the _values_ are deterministic; only the _addresses_ vary. On any single run, encrypt → decrypt must recover the original plaintext.
+> Compile and run `main.c` to generate the live encrypted hex value. The ciphertext bytes are deterministic within a single process (heap _values_ are computed, not random), but may differ across platforms if compiler optimization changes stack layout. Decryption must always recover the original plaintext.
 
-### 9.2 Verifiable Determinism Check
+### 9.3 Determinism Verification
 
-To confirm determinism on your platform:
+Run the binary twice and compare outputs:
 
 ```bash
-./build/Debug/acc_crypto
-# Run twice; encrypted output must be IDENTICAL both times
-# Decrypted output must always be: "Advanced Memory Encryption System"
+./build/Debug/acc_crypto > run1.txt
+./build/Debug/acc_crypto > run2.txt
+diff run1.txt run2.txt    # Must show no differences
 ```
 
-### 9.3 Key Sensitivity Test
+### 9.4 Key Sensitivity Check
 
-Changing one bit of the key must produce a completely different ciphertext (avalanche at key level):
+A 1-character change to the key must produce a completely different ciphertext. The expected Hamming weight of `A XOR B` for a 33-byte message:
 
-| Key                 | Expected behavior                              |
-| ------------------- | ---------------------------------------------- |
-| `UltraEncryptedKey` | Produces ciphertext $C$                        |
-| `UltraEncryptedKex` | Produces completely different ciphertext $C'$  |
-| `ultraEncryptedKey` | Produces completely different ciphertext $C''$ |
+```
+Expected Hamming distance:   ~132 bits  out of  264 bits   (~50%)
+```
 
-Quantitatively, $C \oplus C'$ should have a Hamming weight close to $\frac{33 \times 8}{2} = 132$ bits (50% of total bits).
+| Key                 | Expected result                   |
+| ------------------- | --------------------------------- |
+| `UltraEncryptedKey` | Ciphertext A                      |
+| `UltraEncryptedKex` | Completely different ciphertext B |
+| `ultraEncryptedKey` | Completely different ciphertext C |
 
 ---
 
 ## 10. Architecture Diagrams
 
-### 10.1 ACC State Evolution (per byte)
+### 10.1 Full ACC State Evolution — Per Byte
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│                    ACCUMULATOR (256-bit)                  │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌───────────┐  │
-│  │    a (64)   │  │    b (64)   │  │    c (64)   │  │  d (64)   │  │
-│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘  └─────┬─────┘  │
-└─────────┼───────────────┼───────────────┼───────────────┼──────────┘
-          │               │               │               │
-          └───────────────┴───────────────┴───────────────┘
-                                  │
-                              a⊕b⊕c⊕d
-                                  │
-                            & 0xFF = ks_i
-                                  │
-                         Input byte ──⊕──► Output byte
-                                  │
-               ┌──────────────────▼──────────────────────┐
-               │              stack_mix                   │
-               │  (8 iters: S=ROTL(v⊕(a+i), i+1))       │
-               │  a⊕=S, b+=ROTL(S), c⊕=(b+S), d=ROTL(d⊕c, 7) │
-               └──────────────────┬──────────────────────┘
-                                  │
-               ┌──────────────────▼──────────────────────┐
-               │               heap_mix                   │
-               │  (64 iters: H=ROTL(seed⊕(a+i), var))   │
-               │  a+=H, b⊕=ROTL(H), c+=(b⊕H), d⊕=ROTL(c) │
-               └──────────────────┬──────────────────────┘
-                                  │
-               ┌──────────────────▼──────────────────────┐
-               │           accumulator_round              │
-               │  a=ROTL(a⊕d,17), b=ROTL(b+a,23)        │
-               │  c=ROTL(c⊕b,31), d=ROTL(d+c,47)        │
-               └──────────────────┬──────────────────────┘
-                                  │
-                            Next ACC state
++------------------------------------------------------------+
+|                  ACCUMULATOR  (256 bits)                   |
+|  +----------+  +----------+  +----------+  +----------+   |
+|  | a (64b)  |  | b (64b)  |  | c (64b)  |  | d (64b)  |   |
+|  +----+-----+  +----+-----+  +----+-----+  +----+-----+   |
++-------+-------------+-------------+-------------+---------+
+        |             |             |             |
+        +-------------+-------------+-------------+
+                              |
+                      a XOR b XOR c XOR d
+                              |
+                       & 0xFF = ks[i]
+                              |
+               M[i]  --XOR-->  C[i]       (encrypt)
+               C[i]  --XOR-->  M[i]       (decrypt)
+                              |
+     +-----------------------+------------------------+
+     |              stack_mix(ACC, v)                 |
+     |  for i in 0..7:                               |
+     |    S[i] = ROTL(v XOR (a+i),  i+1)            |
+     |    a XOR= S[i]                                |
+     |    b  +=  ROTL(S[i], (i+3) mod 64)           |
+     |    c XOR= (b + S[i])                          |
+     |    d   =  ROTL(d XOR c, 7)                   |
+     +-----------------------+------------------------+
+                             |
+     +-----------------------+------------------------+
+     |              heap_mix(ACC, seed)               |
+     |  heap = malloc(64 x 8 bytes)                  |
+     |  for i in 0..63:                              |
+     |    H[i] = ROTL(seed XOR (a+i), (i%31)+1)     |
+     |    a  +=  H[i]                                |
+     |    b XOR= ROTL(H[i], (i%17)+3)               |
+     |    c  +=  b XOR H[i]                          |
+     |    d XOR= ROTL(c, (i%13)+5)                  |
+     |  free(heap)                                   |
+     +-----------------------+------------------------+
+                             |
+     +-----------------------+------------------------+
+     |          accumulator_round(ACC)                |
+     |    a <-- ROTL(a XOR d, 17)                    |
+     |    b <-- ROTL(b + a,   23)                    |
+     |    c <-- ROTL(c XOR b, 31)                    |
+     |    d <-- ROTL(d + c,   47)                    |
+     +-----------------------+------------------------+
+                             |
+                       ACC[i+1]  -->  next byte
 ```
 
 ### 10.2 Encrypt vs. Decrypt State Coupling
 
 ```
-ENCRYPT                           DECRYPT
-─────────────────────             ─────────────────────
-ACC_i                             ACC_i  (identical, same key)
-  │                                 │
-  ▼                                 ▼
-ks = (a⊕b⊕c⊕d) & 0xFF           ks = (a⊕b⊕c⊕d) & 0xFF
-  │                                 │
-  ▼                                 ▼
-C_i = M_i ⊕ ks          save C_i; M_i = C_i ⊕ ks
-  │                                 │
-  ▼                                 ▼
-stack_mix(ACC, C_i)  ◄──same───► stack_mix(ACC, C_i)
-heap_mix(ACC, ks'⊕C_i)          heap_mix(ACC, ks'⊕C_i)
-accumulator_round                accumulator_round
-  │                                 │
-  ▼                                 ▼
-ACC_{i+1}  ≡  ACC_{i+1}   ← guaranteed identical
+   ENCRYPT PATH                        DECRYPT PATH
+   --------------------                --------------------
+   ACC[i]  (same key)                  ACC[i]  (same key)
+      |                                   |
+      v                                   v
+   mix = a XOR b XOR c XOR d          mix = a XOR b XOR c XOR d
+   ks  = mix & 0xFF                   ks  = mix & 0xFF
+      |                                   |
+      v                                   v
+   C[i] = M[i] XOR ks          save C[i];  M[i] = C[i] XOR ks
+      |                                   |
+      v                                   v
+   stack_mix(ACC,  C[i])    <-same->   stack_mix(ACC,  C[i])
+   heap_mix(ACC,  mix XOR C[i])        heap_mix(ACC,  mix XOR C[i])
+   accumulator_round(ACC)              accumulator_round(ACC)
+      |                                   |
+      v                                   v
+   ACC[i+1]          =          ACC[i+1]   <-- guaranteed identical
 ```
 
-### 10.3 `heap_mix` Memory Layout
+### 10.3 Heap Buffer Memory Layout
 
 ```
- malloc(64 × 8 bytes)
- ┌──────────────────────────────────────────────┐
- │ heap[0] │ heap[1] │ ... │ heap[31] │...│heap[63] │
- │  H(0)   │  H(1)   │     │  H(31)  │   │ H(63)   │
- └──────────────────────────────────────────────┘
-     │                                     │
-     ▼           feeds into              ▼
-   a += H(i)
-   b ^= ROTL(H(i), (i%17)+3)
-   c += b ^ H(i)
-   d ^= ROTL(c, (i%13)+5)
-                                   free(heap)
+  malloc(64 x 8 = 512 bytes)
+  +--------+--------+--------+-----+----------+-----+----------+
+  | heap[0]| heap[1]| heap[2]| ... | heap[31] | ... | heap[63] |
+  |  H(0)  |  H(1)  |  H(2)  |     |  H(31)   |     |  H(63)   |
+  +--------+--------+--------+-----+----------+-----+----------+
+       |                                                  |
+       +------------------+-------------------------------+
+                          |  for each H(i):
+                          |    a  +=   H(i)
+                          |    b  XOR= ROTL(H(i), (i%17)+3)
+                          |    c  +=   b XOR H(i)
+                          |    d  XOR= ROTL(c,    (i%13)+5)
+                          v
+                     free(heap)  -->  address discarded
 ```
 
 ---
 
 ## 11. Comparison with AES-256
 
-| Property                   | AES-256                                 | MASC-256                                |
-| -------------------------- | --------------------------------------- | --------------------------------------- |
-| **Cipher type**            | Block (128-bit block)                   | Stream (1-byte output per step)         |
-| **Key length**             | Fixed 256-bit                           | Variable (any length)                   |
-| **Internal state**         | 128-bit (4×4 byte matrix)               | 256-bit (4×64-bit words)                |
-| **Rounds per block/byte**  | 14 fixed rounds                         | 1 stack + 1 heap + 1 ARX round          |
-| **Inner loop iterations**  | ~14 × AES ops                           | 73 per byte (8 stack + 64 heap + 1 ARX) |
-| **Parallelizability**      | CTR/GCM modes only                      | Inherently sequential                   |
-| **Formal security proof**  | Yes (proofs under standard assumptions) | None (research cipher)                  |
-| **NIST standardization**   | Yes                                     | No                                      |
-| **Side-channel hardening** | Requires AES-NI                         | Memory-address variation (partial)      |
-| **Hardware acceleration**  | AES-NI instruction set                  | None                                    |
-| **Peer review**            | Extensive, 25+ years                    | None                                    |
-| **Memory allocations**     | Zero                                    | 1 × 512-byte per plaintext byte         |
+| Property                     | AES-256                          | MASC-256                                    |
+| ---------------------------- | -------------------------------- | ------------------------------------------- |
+| **Cipher type**              | Block cipher (128-bit block)     | Stream cipher (1-byte per step)             |
+| **Key length**               | Fixed 256 bits                   | Variable (any length)                       |
+| **Internal state**           | 128 bits (4x4 byte matrix)       | 256 bits (4x64-bit words)                   |
+| **Rounds per block/byte**    | 14 fixed rounds                  | 1 stack (8 iter) + 1 heap (64 iter) + 1 ARX |
+| **Inner loop work per byte** | ~14 x AES round operations       | 73 inner iterations + 1 ARX round           |
+| **Parallelizability**        | CTR / GCM modes                  | Inherently sequential                       |
+| **Formal security proof**    | Yes (standard model)             | None                                        |
+| **NIST standardization**     | FIPS 197                         | None                                        |
+| **Side-channel hardening**   | AES-NI constant-time             | Memory-address variation (partial)          |
+| **Hardware acceleration**    | AES-NI instruction set           | None                                        |
+| **Public cryptanalysis**     | 25+ years, no key recovery found | None                                        |
+| **Memory allocations**       | Zero                             | 1 x 512 bytes per plaintext byte            |
+| **Authentication (AEAD)**    | GCM mode available               | Not implemented                             |
 
-### On the Claim of "Beating AES-256"
+### On the Goal of Surpassing AES-256
 
-AES-256 benefits from:
+AES-256 holds its security reputation because of:
 
-- 25+ years of public cryptanalysis with no successful key-recovery attacks
-- Hardware acceleration making it extremely fast in practice
-- Formal security reductions and proofs
-- NIST standardization with strict implementation requirements
+- **25+ years of open public cryptanalysis** with no successful key-recovery attack published.
+- **Hardware acceleration** (AES-NI) making it among the fastest ciphers on modern CPUs.
+- **Formal security reductions** and proofs under standard cryptographic assumptions.
+- **NIST standardization** with audited implementation requirements.
 
-MASC-256's theoretical strengths — memory-dependent entropy, variable-length key absorption, 256-bit state — are _design properties_, not _proven security properties_. **A cipher is not more secure than AES-256 until it survives equivalent public scrutiny.**
+MASC-256's design properties — 256-bit state, memory-dependent entropy, mixed ARX structure, variable-length key absorption — are sound _structural choices_. However, **structural soundness is not the same as proven security.** A cipher is not stronger than AES-256 until it survives equivalent public scrutiny over time.
 
-**Recommended path to validation:**
+**Recommended validation roadmap:**
 
-1. Publish the design openly (this document is a start).
-2. Submit to IACR ePrint Archive for community review.
-3. Implement a full statistical test suite (NIST SP 800-22 / TestU01).
-4. Commission a formal cryptanalysis engagement.
-5. Pursue standardization track if results are favorable.
+1. Publish openly (this document is step one).
+2. Submit to the [IACR ePrint Archive](https://eprint.iacr.org/) for community review.
+3. Run the full NIST SP 800-22 statistical test suite on the raw keystream.
+4. Commission a formal cryptanalysis engagement from independent researchers.
+5. Pursue a standardization track if cryptanalysis results are favorable.
 
 ---
 
@@ -692,23 +842,28 @@ MASC-256's theoretical strengths — memory-dependent entropy, variable-length k
 
 ### 12.1 Current Limitations
 
-| Limitation                    | Description                                                             | Impact                                                          |
-| ----------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------- |
-| **No IV/Nonce**               | Encrypting two messages with the same key produces identical keystreams | Nonce-reuse attack: XOR two ciphertexts to cancel the keystream |
-| **Sequential only**           | State depends on all prior bytes; no random access                      | Cannot parallelize encryption                                   |
-| **`malloc` per byte**         | 512-byte allocation every plaintext byte                                | Significant memory allocator overhead vs. AES                   |
-| **No authentication**         | Pure encryption; no MAC or AEAD                                         | Ciphertext tampering is undetected                              |
-| **No formal analysis**        | Claimed properties are unverified                                       | Unknown actual security margin                                  |
-| **Heap values deterministic** | Despite non-deterministic addresses, buffer values are computable       | Side-channel resistance weaker than claimed                     |
+| Limitation                    | Description                                         | Impact                                                     |
+| ----------------------------- | --------------------------------------------------- | ---------------------------------------------------------- |
+| **No IV / Nonce**             | Same key always produces the same keystream         | Nonce-reuse: XOR two ciphertexts reveals `M1 XOR M2`       |
+| **Sequential only**           | Each byte's state depends on all prior bytes        | Cannot parallelize; no random access within ciphertext     |
+| **malloc per byte**           | 512-byte allocation per plaintext byte              | High allocator overhead — far slower than AES on bulk data |
+| **No authentication**         | Pure encryption with no integrity check             | Ciphertext can be tampered undetected                      |
+| **No formal analysis**        | All security properties are unverified claims       | True security margin is unknown                            |
+| **Deterministic heap values** | Buffer contents are computable; only addresses vary | Side-channel resistance weaker than implied                |
 
 ### 12.2 Proposed Improvements
 
-1. **Add a nonce/IV parameter** to `init_acc` — mix a random 128-bit nonce into the initial state before key absorption.
-2. **Implement AEAD mode** — append a 128-bit Poly1305 or GHASH authentication tag.
-3. **Batch the heap allocation** — allocate the heap buffer once per message rather than per byte to reduce allocator overhead.
-4. **Extract more keystream bits** — use all 64 bits of `mix`, not just 8 bits, to encrypt 8 bytes per state update (increasing throughput 8×).
-5. **Formal statistical testing** — run NIST SP 800-22 and Diehard battery on the raw keystream.
-6. **Side-channel hardening** — consider constant-time implementations of rotation and XOR.
+1. **Add Nonce / IV** — Pass a 128-bit random nonce into `init_acc` and mix it in before key absorption. Each message then produces a unique keystream even under key reuse.
+
+2. **Implement AEAD mode** — Append a 128-bit authentication tag (Poly1305 or GHASH) to detect tampering before decryption.
+
+3. **Batch heap allocation** — Allocate the heap buffer once per `encrypt`/`decrypt` call and pass it into `heap_mix`, eliminating per-byte `malloc` overhead.
+
+4. **Expand keystream extraction** — Use all 64 bits of `mix` to encrypt 8 bytes per state update, increasing throughput 8x without extra state computation.
+
+5. **Statistical testing** — Run NIST SP 800-22 and the TestU01 Crush battery on a large keystream sample to verify pseudorandomness properties.
+
+6. **Constant-time implementation** — Audit rotation, XOR, and addition paths for data-dependent timing; add mitigations where found.
 
 ---
 
@@ -716,54 +871,56 @@ MASC-256's theoretical strengths — memory-dependent entropy, variable-length k
 
 ### 13.1 Prerequisites
 
-- **C99-compatible compiler:** GCC ≥ 4.8, Clang ≥ 3.5, or MSVC 2019+
-- **CMake ≥ 3.10**
-- **Standard C library** (`stdlib.h`, `stdint.h`, `stddef.h`)
+- **Compiler:** GCC >= 4.8, Clang >= 3.5, or MSVC 2019+ (C99 required)
+- **Build system:** CMake >= 3.10
+- **Standard library:** `stdlib.h`, `stdint.h`, `stddef.h` (all standard C)
 
 ### 13.2 Build with CMake
 
 ```bash
-# Configure
+# Configure the build
 cmake -B build -S .
 
-# Build (Debug by default)
+# Compile
 cmake --build build
 
-# Run
+# Execute
 ./build/Debug/acc_crypto
 ```
 
 ### 13.3 Build with Make Wrapper
 
 ```bash
-make all       # Equivalent to cmake configure + build
-make run       # Build and execute
+make all    # Configure + compile
+make run    # Compile + execute
 ```
 
 ### 13.4 Expected Output
 
 ```
-Encrypted: <HEX STRING OF 33 BYTES = 66 HEX CHARS>
+Encrypted: <66 uppercase hex characters — 33 bytes>
 Decrypted: Advanced Memory Encryption System
 ```
 
-### 13.5 Custom Integration
+### 13.5 Integrating into Your Own Project
 
-To use MASC-256 in your own project, include `acc_crypto.h` and link `acc_crypto.c` + `memory_mix.c`:
+Include `acc_crypto.h`, compile and link `acc_crypto.c` and `memory_mix.c`:
 
 ```c
 #include "acc_crypto.h"
 
-// Encrypt a buffer in-place
-uint8_t my_key[] = "MySecretKey";
-uint8_t my_data[] = "Hello, World!";
-size_t  data_len  = sizeof(my_data) - 1;
+uint8_t key[]  = "MySecretKey";
+uint8_t data[] = "Hello, World!";
+size_t  dlen   = sizeof(data) - 1;
+size_t  klen   = sizeof(key)  - 1;
 
-encrypt(my_data, data_len, my_key, sizeof(my_key) - 1);
-// my_data now contains ciphertext
+// Encrypt in-place
+encrypt(data, dlen, key, klen);
+// data[] now contains ciphertext bytes
 
-decrypt(my_data, data_len, my_key, sizeof(my_key) - 1);
-// my_data restored to "Hello, World!"
+// Decrypt in-place (same key)
+decrypt(data, dlen, key, klen);
+// data[] restored to "Hello, World!"
 ```
 
 ---
@@ -776,7 +933,10 @@ decrypt(my_data, data_len, my_key, sizeof(my_key) - 1);
 void init_acc(ACC *acc, const uint8_t *key, size_t len);
 ```
 
-Initializes accumulator `acc` from key `key` of byte length `len`. Must be called before `encrypt` or `decrypt`.
+Initializes the 256-bit accumulator `acc` from key `key` of byte-length `len`.
+Must be called before any `encrypt` or `decrypt` operation.
+
+---
 
 ### `encrypt`
 
@@ -784,7 +944,10 @@ Initializes accumulator `acc` from key `key` of byte length `len`. Must be calle
 void encrypt(uint8_t *data, size_t len, const uint8_t *key, size_t klen);
 ```
 
-Encrypts `len` bytes in `data` in-place using `key`. Internally calls `init_acc`.
+Encrypts `len` bytes in `data` **in-place** using `key`.
+Internally calls `init_acc`, then processes each byte with `stack_mix` → `heap_mix` → `accumulator_round`.
+
+---
 
 ### `decrypt`
 
@@ -792,7 +955,10 @@ Encrypts `len` bytes in `data` in-place using `key`. Internally calls `init_acc`
 void decrypt(uint8_t *data, size_t len, const uint8_t *key, size_t klen);
 ```
 
-Decrypts `len` bytes in `data` in-place using `key`. Internally calls `init_acc`.
+Decrypts `len` bytes in `data` **in-place** using `key`.
+Identical structure to `encrypt`; saves each ciphertext byte before overwriting to maintain synchronized state.
+
+---
 
 ### `stack_mix`
 
@@ -800,7 +966,9 @@ Decrypts `len` bytes in `data` in-place using `key`. Internally calls `init_acc`
 void stack_mix(ACC *acc, uint64_t v);
 ```
 
-Applies 8 rounds of stack-entropy mixing to `acc` using seed value `v`.
+Applies 8 rounds of stack-entropy ARX mixing to `acc` using seed value `v`.
+
+---
 
 ### `heap_mix`
 
@@ -808,7 +976,9 @@ Applies 8 rounds of stack-entropy mixing to `acc` using seed value `v`.
 void heap_mix(ACC *acc, uint64_t seed);
 ```
 
-Allocates a 512-byte heap buffer, applies 64 rounds of ARX mixing to `acc`, then frees the buffer.
+Allocates a 512-byte heap buffer, applies 64 rounds of ARX mixing to `acc` using `seed`, then frees the buffer.
+
+---
 
 ### `accumulator_round`
 
@@ -816,7 +986,9 @@ Allocates a 512-byte heap buffer, applies 64 rounds of ARX mixing to `acc`, then
 void accumulator_round(ACC *acc);
 ```
 
-Applies one round of the 4-word ARX permutation to `acc`.
+Applies one 4-word ARX permutation round to `acc` using rotation constants 17, 23, 31, 47.
+
+---
 
 ### `rotl` / `rotr`
 
@@ -825,4 +997,4 @@ uint64_t rotl(uint64_t x, int r);
 uint64_t rotr(uint64_t x, int r);
 ```
 
-Circular bit-rotation of `x` by `r` positions.
+64-bit circular left / right rotation of `x` by `r` bit positions.
