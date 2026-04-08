@@ -1,6 +1,6 @@
 # MASC-256: Memory Accumulator Stack Cipher 256-bit
 
-### Complete Technical Documentation — v1.0
+### Complete Technical Documentation — v1.3
 
 > **Classification:** Symmetric Stream Cipher · Custom Research Design  
 > **State Width:** 256-bit (four 64-bit words)  
