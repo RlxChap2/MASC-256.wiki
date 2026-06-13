@@ -1,5 +1,3 @@
-# MASC-256 Academic Reference
-
 **MASC-256** is the **Memory Accumulator Stack Cipher, 256-bit**. Version 2 is
 an experimental authenticated stream-cipher construction that combines a custom
 256-bit accumulator-based keystream generator with nonce-based HMAC-SHA256 key
