@@ -1,5 +1,3 @@
-# MASC v2 specification
-
 The v2 accumulator and packet format are frozen at [v2.0.0](https://github.com/RlxChap2/MASC-256/tree/v2.0.0). The 2.1.0 library makes the same byte-level computation with scalar temporaries and libsodium HMAC. The equations below specify the experimental construction. [Published C implementation](https://github.com/RlxChap2/MASC-256/blob/v2.0.0/src/acc_crypto.c)
 
 ## Notation
@@ -8,7 +6,7 @@ Let $W=\mathbb Z/2^{64}\mathbb Z$. All word addition and multiplication are in $
 
 ## Key schedule and packet
 
-Let $H_k(X)=\operatorname{HMAC\!-\!SHA256}(k,X)$. The input key $K$ is a nonempty byte string and $N$ is a 16-byte nonce. Use a fresh uniformly random 32-byte key for experiments and never repeat $N$ under it. The C API retains variable key lengths for v2 compatibility. HMAC includes no C-string terminators.
+Let $H_k(X)$ be HMAC-SHA256 with key $k$ and input $X$. The input key $K$ is a nonempty byte string and $N$ is a 16-byte nonce. Use a fresh uniformly random 32-byte key for experiments and never repeat $N$ under it. The C API retains variable key lengths for v2 compatibility. HMAC includes no C-string terminators.
 
 $$
 \begin{aligned}
@@ -36,8 +34,8 @@ Define $g(x)$ by the following assignments, with constants in hexadecimal.
 
 $$
 \begin{aligned}
-x &\gets (x\oplus(x\gg30))\,\mathtt{bf58476d1ce4e5b9},\\
-x &\gets (x\oplus(x\gg27))\,\mathtt{94d049bb133111eb},\\
+x &\gets (x\oplus(x\gg30))\cdot\mathtt{bf58476d1ce4e5b9},\\
+x &\gets (x\oplus(x\gg27))\cdot\mathtt{94d049bb133111eb},\\
 g(x_\mathrm{in}) &= x\oplus(x\gg31).
 \end{aligned}
 $$

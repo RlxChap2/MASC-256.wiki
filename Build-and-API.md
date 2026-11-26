@@ -1,5 +1,3 @@
-# Build and API
-
 ## Published v2.0.0
 
 The published tag builds from the C source with CMake and a C11 compiler.

@@ -1,5 +1,3 @@
-# Architecture diagrams
-
 Keep the key schedule and sequential state path visually separate. The state path starts with a 256-bit accumulator and shows the updated word feeding the next iteration. Label the output width and the ciphertext feedback explicitly.
 
 ```mermaid

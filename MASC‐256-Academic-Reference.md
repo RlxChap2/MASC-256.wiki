@@ -1,5 +1,3 @@
-# MASC-256 academic reference
-
 ## Research question
 
 Does storing intermediate words in the original MASC v2 arrays contribute persistent cryptographic state, or can the same accumulator recurrence run without those arrays?

@@ -1,5 +1,3 @@
-# Security analysis
-
 ## Scope
 
 The experimental v2 interface targets privacy against chosen-plaintext queries and integrity against chosen-ciphertext submissions. The model assumes a secret, high-entropy key and distinct nonces for encryption, with public nonce, AAD and message length. It allows attackers to alter packets and AAD. An application must enforce replay policy outside this API.

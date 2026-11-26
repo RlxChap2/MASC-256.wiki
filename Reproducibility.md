@@ -1,5 +1,3 @@
-# Reproducibility
-
 ## Published v2 vector
 
 The released C test fixes the key, nonce, associated data and plaintext. Strings below are ASCII bytes without a trailing zero. The packet is the concatenation of the nonce, ciphertext and tag.
