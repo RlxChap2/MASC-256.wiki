@@ -104,6 +104,8 @@ S_{i+1} &= \mathrm{Absorb}\big(S_i,\mathrm{pack}(C_i)
 
 On decryption, XOR $C_i$ with the same keystream prefix and feed back $C_i$. Both directions start at the same $S_0$ and see the same $C_i$ at each step. Induction on $i$ gives the same state and keystream at each block. An empty message produces an empty ciphertext and still has a tag.
 
+The C implementation initializes the accumulator only for a nonempty message. It computes the feedback update only when a block follows. The final state is discarded, and the tag depends on the ciphertext rather than that state.
+
 ## C API details
 
 The regular v2 seal call generates the nonce. The detached encrypt and decrypt calls accept a caller-supplied nonce, tag and in-place message buffer. The packet calls also support overlapping input and output spans. Keys, AAD, lengths and detached nonce and tag storage must follow the aliasing rules in [the header](https://github.com/RlxChap2/MASC-256/wiki/Build-and-API). The output length reports required capacity on `MASC256_ERR_BUFFER`. Use output bytes only after `MASC256_OK`. The 2.1.0 v2 packet open leaves the destination untouched on authentication failure.
